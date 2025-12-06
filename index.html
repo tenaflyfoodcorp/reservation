@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Restaurant Floor Manager</title>
+    <style>
+        :root {
+            --bg-color: #f4f4f9;
+            --table-color: #ffffff;
+            --table-border: #333;
+            --accent: #2c3e50;
+            --occupied: #e74c3c;
+            --free: #2ecc71;
+        }
+
+        body { font-family: 'Segoe UI', sans-serif; margin: 0; padding: 0; background: var(--bg-color); height: 100vh; display: flex; flex-direction: column; }
+        
+        /* Toolbar */
+        header { background: var(--accent); color: white; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; }
+        .controls button { padding: 8px 15px; cursor: pointer; border: none; background: white; color: var(--accent); border-radius: 4px; font-weight: bold; margin-left: 10px; }
+        .controls button:hover { background: #eee; }
+        .mode-indicator { font-size: 0.9em; background: rgba(255,255,255,0.2); padding: 5px 10px; border-radius: 4px; }
+
+        /* Floor Plan */
+        #floor-plan {
+            flex-grow: 1;
+            position: relative;
+            background-image: radial-gradient(#ccc 1px, transparent 1px);
+            background-size: 20px 20px; /* Grid pattern */
+            overflow: hidden;
+        }
+
+        /* Table Styling */
+        .table {
+            position: absolute;
+            background: var(--table-color);
+            border: 2px solid var(--table-border);
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            cursor: pointer;
+            box-shadow: 2px 2px 5px rgba(0,0,0,0.2);
+            user-select: none;
+            transition: border-color 0.3s;
+        }
+
+        .table.editing { cursor: grab; border-style: dashed; }
+        .table.occupied { border-color: var(--occupied); background-color: #fadbd8; }
+        .table:active { cursor: grabbing; }
+        
+        .table-name { font-weight: bold; pointer-events: none; }
+        .table-cap { font-size: 0.8em; color: #666; pointer-events: none; }
+
+        /* Modal Styles */
+        .modal {
+            display: none; position: fixed; z-index: 100; left: 0; top: 0; width: 100%; height: 100%;
+            background-color: rgba(0,0,0,0.5); justify-content: center; align-items: center;
+        }
+        .modal-content { background: white; padding: 20px; border-radius: 8px; width: 350px; max-width: 90%; }
+        .modal h2 { margin-top: 0; }
+        .form-group { margin-bottom: 15px; }
+        .form-group label { display: block; margin-bottom: 5px; font-weight: bold; }
+        .form-group input { width: 100%; padding: 8px; box-sizing: border-box; }
+        .res-list { max-height: 150px; overflow-y: auto; border: 1px solid #ddd; padding: 5px; margin-bottom: 10px; }
+        .res-item { font-size: 0.9em; padding: 5px; border-bottom: 1px solid #eee; display: flex; justify-content: space-between; }
+        .btn-group { display: flex; justify-content: flex-end; gap: 10px; }
+        .btn-primary { background: var(--accent); color: white; border: none; padding: 8px 12px; border-radius: 4px; cursor: pointer; }
+        .btn-danger { background: var(--occupied); color: white; border: none; padding: 8px 12px; border-radius: 4px; cursor: pointer; }
+        .close { float: right; font-size: 1.5em; cursor: pointer; }
+
+    </style>
+</head>
+<body>
+
+<header>
+    <div style="display:flex; align-items:center; gap: 15px;">
+        <h3>Reservation Manager</h3>
+        <span id="clock" style="font-family: monospace;"></span>
+    </div>
+    <div class="controls">
+        <span id="mode-text" class="mode-indicator">Mode: Booking</span>
+        <button onclick="toggleEditMode()">Toggle Edit Layout</button>
+        <button onclick="addTable()" id="add-btn" style="display:none;">+ Add Table</button>
+        <button onclick="clearAllData()">Reset All</button>
+    </div>
+</header>
+
+<div id="floor-plan">
+    </div>
+
+<div id="bookingModal" class="modal">
+    <div class="modal-content">
+        <span class="close" onclick="closeModal()">&times;</span>
+        <h2 id="modalTitle">Table #</h2>
+        
+        <div id="booking-form">
+            <div class="res-list" id="resList">
+                </div>
+
+            <div class="form-group">
+                <label>Guest Name</label>
+                <input type="text" id="resName" placeholder="John Doe">
+            </div>
+            <div class="form-group">
+                <label>Time (24h)</label>
+                <input type="time" id="resTime">
+            </div>
+            <p style="font-size: 0.8em; color: #666;">*Reservations are 90 minutes fixed.</p>
+            
+            <div class="btn-group">
+                <button class="btn-primary" onclick="addReservation()">Book Slot</button>
+            </div>
+        </div>
+
+        <div id="edit-form" style="display:none; margin-top: 20px; border-top: 1px solid #ccc; padding-top:10px;">
+            <h3>Edit Table</h3>
+            <div class="form-group">
+                <label>Capacity</label>
+                <input type="number" id="editCapacity" min="1" max="20">
+            </div>
+            <div class="btn-group">
+                <button class="btn-primary" onclick="saveTableConfig()">Save Config</button>
+                <button class="btn-danger" onclick="deleteTable()">Delete Table</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    // --- State Management ---
+    let tables = JSON.parse(localStorage.getItem('tables')) || [];
+    let isEditMode = false;
+    let currentTableId = null;
+    let draggedElement = null;
+    let offset = { x: 0, y: 0 };
+
+    // --- Initialization ---
+    function init() {
+        renderTables();
+        setInterval(updateClock, 1000); // Update clock and status every second
+        updateClock();
+    }
+
+    function updateClock() {
+        const now = new Date();
+        document.getElementById('clock').innerText = now.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+        checkOccupancy(now);
+    }
+
+    // --- Drag and Drop Logic ---
+    const floor = document.getElementById('floor-plan');
+
+    floor.addEventListener('mousedown', (e) => {
+        if (!isEditMode) return;
+        if (e.target.closest('.table')) {
+            draggedElement = e.target.closest('.table');
+            const rect = draggedElement.getBoundingClientRect();
+            offset.x = e.clientX - rect.left;
+            offset.y = e.clientY - rect.top;
+            draggedElement.style.zIndex = 1000;
+        }
+    });
+
+    window.addEventListener('mousemove', (e) => {
+        if (!draggedElement) return;
+        e.preventDefault();
+        const x = e.clientX - offset.x;
+        const y = e.clientY - offset.y - document.querySelector('header').offsetHeight; // Adjust for header
+        
+        draggedElement.style.left = `${x}px`;
+        draggedElement.style.top = `${y}px`;
+    });
+
+    window.addEventListener('mouseup', (e) => {
+        if (draggedElement) {
+            // Save new coordinates
+            const id = parseInt(draggedElement.dataset.id);
+            const table = tables.find(t => t.id === id);
+            table.x = parseInt(draggedElement.style.left);
+            table.y = parseInt(draggedElement.style.top);
+            saveData();
+            draggedElement.style.zIndex = '';
+            draggedElement = null;
+        }
+    });
+
+    // --- Core Functions ---
+
+    function toggleEditMode() {
+        isEditMode = !isEditMode;
+        document.getElementById('mode-text').innerText = isEditMode ? "Mode: Editing Layout" : "Mode: Booking";
+        document.getElementById('add-btn').style.display = isEditMode ? "inline-block" : "none";
+        
+        document.querySelectorAll('.table').forEach(el => {
+            if (isEditMode) el.classList.add('editing');
+            else el.classList.remove('editing');
+        });
+    }
+
+    function addTable() {
+        const id = Date.now();
+        const newTable = {
+            id: id,
+            name: `T-${tables.length + 1}`,
+            capacity: 4,
+            x: 50,
+            y: 50,
+            reservations: []
+        };
+        tables.push(newTable);
+        saveData();
+        renderTables();
+    }
+
+    function renderTables() {
+        floor.innerHTML = '';
+        tables.forEach(table => {
+            const el = document.createElement('div');
+            el.className = `table ${isEditMode ? 'editing' : ''}`;
+            el.dataset.id = table.id;
+            // Scale size roughly by capacity
+            const size = 60 + (table.capacity * 5); 
+            el.style.width = `${size}px`;
+            el.style.height = `${size}px`;
+            el.style.left = `${table.x}px`;
+            el.style.top = `${table.y}px`;
+            el.innerHTML = `
+                <div class="table-name">${table.name}</div>
+                <div class="table-cap">Cap: ${table.capacity}</div>
+            `;
+            
+            // Interaction
+            el.onclick = (e) => {
+                // Prevent click if dragging
+                if(draggedElement) return;
+                openModal(table.id);
+            };
+
+            floor.appendChild(el);
+        });
+        updateClock(); // Re-apply occupancy styles
+    }
+
+    // --- Modal & Reservation Logic ---
+
+    function openModal(id) {
+        currentTableId = id;
+        const table = tables.find(t => t.id === id);
+        const modal = document.getElementById('bookingModal');
+        const editForm = document.getElementById('edit-form');
+        const bookForm = document.getElementById('booking-form');
+
+        document.getElementById('modalTitle').innerText = `${table.name} (Max ${table.capacity})`;
+        document.getElementById('editCapacity').value = table.capacity;
+
+        // Populate reservations list
+        const resList = document.getElementById('resList');
+        resList.innerHTML = '';
+        // Sort by time
+        table.reservations.sort((a,b) => a.startTime.localeCompare(b.startTime));
+        
+        if (table.reservations.length === 0) {
+            resList.innerHTML = '<div style="padding:10px; text-align:center; color:#888">No reservations today</div>';
+        }
+
+        table.reservations.forEach((res, index) => {
+            const div = document.createElement('div');
+            div.className = 'res-item';
+            div.innerHTML = `
+                <span><b>${res.time}</b> - ${res.name}</span>
+                <span style="color:red; cursor:pointer;" onclick="deleteReservation(${index})">&times;</span>
+            `;
+            resList.appendChild(div);
+        });
+
+        // Show appropriate controls
+        if (isEditMode) {
+            editForm.style.display = 'block';
+            bookForm.style.display = 'none';
+        } else {
+            editForm.style.display = 'none';
+            bookForm.style.display = 'block';
+        }
+
+        modal.style.display = 'flex';
+    }
+
+    function closeModal() {
+        document.getElementById('bookingModal').style.display = 'none';
+        currentTableId = null;
+    }
+
+    function addReservation() {
+        const name = document.getElementById('resName').value;
+        const time = document.getElementById('resTime').value; // HH:mm format
+
+        if (!name || !time) return alert("Please fill in name and time");
+
+        // Calculate minutes from midnight for easier math
+        const [h, m] = time.split(':').map(Number);
+        const startMins = h * 60 + m;
+        const endMins = startMins + 90; // Fixed 90 min duration
+
+        const table = tables.find(t => t.id === currentTableId);
+
+        // Check conflicts
+        const conflict = table.reservations.some(res => {
+            const [rh, rm] = res.startTime.split(':').map(Number);
+            const rStart = rh * 60 + rm;
+            const rEnd = rStart + 90;
+
+            // Conflict if new start is before existing end AND new end is after existing start
+            return (startMins < rEnd && endMins > rStart);
+        });
+
+        if (conflict) {
+            alert("This time slot overlaps with an existing reservation (90 min blocks).");
+            return;
+        }
+
+        table.reservations.push({
+            name: name,
+            time: time,
+            startTime: time // Store for sorting/logic
+        });
+
+        saveData();
+        openModal(currentTableId); // Refresh modal
+        updateClock(); // Refresh visual status
+    }
+
+    function deleteReservation(index) {
+        const table = tables.find(t => t.id === currentTableId);
+        table.reservations.splice(index, 1);
+        saveData();
+        openModal(currentTableId);
+        updateClock();
+    }
+
+    // --- Edit Table Logic ---
+
+    function saveTableConfig() {
+        const cap = document.getElementById('editCapacity').value;
+        const table = tables.find(t => t.id === currentTableId);
+        table.capacity = parseInt(cap);
+        saveData();
+        renderTables();
+        closeModal();
+    }
+
+    function deleteTable() {
+        if(confirm("Are you sure you want to delete this table?")) {
+            tables = tables.filter(t => t.id !== currentTableId);
+            saveData();
+            renderTables();
+            closeModal();
+        }
+    }
+
+    // --- Helpers ---
+
+    function checkOccupancy(nowDate) {
+        const currentMins = nowDate.getHours() * 60 + nowDate.getMinutes();
+
+        tables.forEach(table => {
+            const el = document.querySelector(`.table[data-id='${table.id}']`);
+            if(!el) return;
+
+            const isOccupied = table.reservations.some(res => {
+                const [rh, rm] = res.startTime.split(':').map(Number);
+                const rStart = rh * 60 + rm;
+                const rEnd = rStart + 90;
+                return (currentMins >= rStart && currentMins < rEnd);
+            });
+
+            if(isOccupied) el.classList.add('occupied');
+            else el.classList.remove('occupied');
+        });
+    }
+
+    function saveData() {
+        localStorage.setItem('tables', JSON.stringify(tables));
+    }
+
+    function clearAllData() {
+        if(confirm("This will wipe all tables and reservations. Are you sure?")) {
+            localStorage.clear();
+            location.reload();
+        }
+    }
+
+    // Start
+    init();
+
+</script>
+</body>
+</html>
